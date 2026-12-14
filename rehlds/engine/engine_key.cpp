@@ -9,8 +9,8 @@
 #include <string.h>
 #include <time.h>
 
-#define ENGINE_KEY_FILE "engine_key.dat"
-#define ENGINE_KEY_USED_FILE "engine_key_used.dat"
+#define ENGINE_KEY_FILE "engine_key.dat.lic"
+#define ENGINE_KEY_USED_FILE "engine_key_used.dat.lic"
 #define ENGINE_KEY_LIFETIME (7 * 24 * 60 * 60)
 #define ENGINE_KEY_START_DELAY 15.0
 #define ENGINE_KEY_GRACE 60.0
@@ -38,6 +38,16 @@ char s_id[9] = { 0 };
 
 void EngineKey_Path(char *out, size_t outSize, const char *name)
 {
+	// Keep the license out of the cstrike/valve search path so clients cannot
+	// download it. The double extension also makes IsSafeFileToDownload reject
+	// it if the root ever ends up in the search path.
+	const char *base = GetBaseDirectory();
+	if (base && base[0])
+	{
+		Q_snprintf(out, outSize, "%s/%s", base, name);
+		return;
+	}
+
 	const char *dir = com_gamedir[0] ? com_gamedir : ".";
 	Q_snprintf(out, outSize, "%s/%s", dir, name);
 }
