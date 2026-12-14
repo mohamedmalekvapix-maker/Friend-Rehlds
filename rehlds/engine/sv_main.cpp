@@ -27,6 +27,7 @@
 */
 
 #include "precompiled.h"
+#include "engine_key.h"
 
 typedef struct full_packet_entities_s
 {
@@ -6380,6 +6381,8 @@ void EXT_FUNC SV_ActivateServer_internal(int runPhysics)
 #ifdef REHLDS_FIXES
 	Info_SetFieldsToTransmit();
 #endif
+
+	EngineKey_OnServerStart();
 }
 
 void SV_ServerShutdown(void)
@@ -8367,6 +8370,9 @@ void EXT_FUNC SV_Frame_Internal()
 	if (!g_psv.active)
 		return;
 
+	if (!EngineKey_Frame())
+		return;
+
 	gGlobalVariables.frametime = host_frametime;
 	g_psv.oldtime = g_psv.time;
 	SV_CheckCmdTimes();
@@ -8506,6 +8512,7 @@ void SV_Init(void)
 	Cmd_AddCommand("sendres", SV_SendRes_f);
 	Cmd_AddCommand("sendents", SV_SendEnts_f);
 	Cmd_AddCommand("fullupdate", SV_FullUpdate_f);
+	EngineKey_Init();
 
 	Cvar_RegisterVariable(&sv_failuretime);
 	Cvar_RegisterVariable(&sv_voiceenable);

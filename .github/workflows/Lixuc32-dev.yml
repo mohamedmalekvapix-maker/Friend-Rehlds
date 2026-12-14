@@ -35,7 +35,8 @@ jobs:
             cmake \
             git \
             file \
-            ca-certificates
+            ca-certificates \
+            python3
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,11 +46,87 @@ jobs:
       - name: Configure git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      - name: Inject engine key secret
+        env:
+          ENGINE_KEY_SECRET: ${{ secrets.ENGINE_KEY_SECRET }}
+        run: |
+          if [ -z "$ENGINE_KEY_SECRET" ]; then
+            echo "ERROR: repository secret ENGINE_KEY_SECRET is not set"
+            exit 1
+          fi
+          if [ ${#ENGINE_KEY_SECRET} -ne 64 ]; then
+            echo "ERROR: ENGINE_KEY_SECRET must be 64 hex characters"
+            exit 1
+          fi
+          case "$ENGINE_KEY_SECRET" in
+            *[!0-9a-fA-F]*) echo "ERROR: ENGINE_KEY_SECRET must be hex"; exit 1 ;;
+          esac
+          python3 - "$ENGINE_KEY_SECRET" <<'PY'
+          import sys
+          data = bytes.fromhex(sys.argv[1])
+          lines = ["#pragma once", "", "static const unsigned char ENGINE_KEY_SECRET_BYTES[32] =", "{"]
+          for i in range(0, 32, 8):
+              chunk = ", ".join("0x%02x" % b for b in data[i:i + 8])
+              lines.append("\t" + chunk + ("," if i + 8 < 32 else ""))
+          lines.append("};")
+          with open("rehlds/engine/engine_key_secret.h", "w", encoding="ascii") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
+          echo "engine key secret injected"
+
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: cmake --build build -j"$(nproc)"
+
+      - name: Engine key self-test
+        env:
+          ENGINE_KEY_SECRET: ${{ secrets.ENGINE_KEY_SECRET }}
+        run: |
+          KEY=$(python3 tools/gen_engine_key.py --days 30)
+          TODAY=$(date -u +%Y%m%d)
+          cat > /tmp/keytest.cpp <<'CPP'
+          #include "engine_key_crypto.h"
+          #include "engine_key_secret.h"
+          #include <stdio.h>
+          #include <stdlib.h>
+
+          int main(int argc, char **argv)
+          {
+              if (argc != 3)
+                  return 2;
+              char id[9];
+              int expiry = 0;
+              if (!EngineKey_Verify(argv[1], ENGINE_KEY_SECRET_BYTES, sizeof(ENGINE_KEY_SECRET_BYTES),
+                      atoi(argv[2]), id, sizeof(id), &expiry))
+              {
+                  printf("INVALID\n");
+                  return 1;
+              }
+              printf("VALID %s %d\n", id, expiry);
+              return 0;
+          }
+          CPP
+          g++ -O2 -Irehlds/engine /tmp/keytest.cpp rehlds/engine/engine_key_crypto.cpp -o /tmp/keytest
+          OUT=$(/tmp/keytest "$KEY" "$TODAY")
+          echo "self-test: $OUT"
+          case "$OUT" in
+            VALID*) ;;
+            *) echo "ERROR: generated key did not verify"; exit 1 ;;
+          esac
+          BAD=$(python3 - "$KEY" <<'PY'
+          import sys
+          key = sys.argv[1]
+          last = "0" if key[-1] != "0" else "1"
+          print(key[:-1] + last)
+          PY
+          )
+          if /tmp/keytest "$BAD" "$TODAY" > /dev/null; then
+            echo "ERROR: tampered key verified"
+            exit 1
+          fi
+          echo "tampered key rejected - OK"
 
       - name: Package
         run: |
@@ -71,6 +148,13 @@ jobs:
 
           echo "--- forced port ---"
           strings dist/engine_i486.so | grep "server port forced" || true
+
+          echo "--- license code ---"
+          strings dist/engine_i486.so | grep -q "ENGINE LICENSE REQUIRED" || { echo "ERROR: license prompt missing"; exit 1; }
+          strings dist/engine_i486.so | grep -q "Wrong key. Server shutdown." || { echo "ERROR: wrong-key message missing"; exit 1; }
+          strings dist/engine_i486.so | grep -q "Correct key. Engine unlocked for 7 days." || { echo "ERROR: success message missing"; exit 1; }
+          strings dist/engine_i486.so | grep -q "engine_key" || { echo "ERROR: engine_key command missing"; exit 1; }
+          echo "license code present - OK"
 
           echo "--- multithread guard (must print nothing) ---"
           if strings dist/engine_i486.so | grep -E "sv_mt_pmove|sv_mt_mapload|SV_MT_PM|mt_mapload"; then

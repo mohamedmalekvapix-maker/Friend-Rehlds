@@ -117,6 +117,8 @@ set(PROJECT_PUBLIC_DIR
 
 set(ENGINE_SRCS
 	engine/sv_main.cpp
+	engine/engine_key.cpp
+	engine/engine_key_crypto.cpp
 	engine/sv_user.cpp
 	engine/sv_phys.cpp
 	engine/sv_move.cpp
