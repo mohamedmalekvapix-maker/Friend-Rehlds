@@ -2,6 +2,7 @@
 #include "engine_key.h"
 #include "engine_key_crypto.h"
 #include "engine_key_secret.h"
+#include "host_cmd.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,6 +238,9 @@ void EngineKey_Shutdown(const char *reason)
 
 	s_shuttingDown = true;
 	Con_Printf("%s\n", reason);
+	// Same as Host_Quit_f: without this, Host_Frame overwrites giActive with
+	// the current state and the server would keep running.
+	g_iQuitCommandIssued = 1;
 	Host_ShutdownServer(FALSE);
 	Sys_Quit();
 }
