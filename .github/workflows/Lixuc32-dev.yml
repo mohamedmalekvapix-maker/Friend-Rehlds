@@ -1,0 +1,99 @@
+name: Build Linux 32-bit (Friend engine)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+
+jobs:
+  build:
+    name: Linux 32-bit
+    runs-on: ubuntu-24.04
+
+    # Same Debian 11 base as the main server build so the binary keeps the
+    # old glibc ABI and runs on the game host.
+    container: debian:11-slim
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          # Debian 11 is EOL; use the archive mirrors instead of live ones.
+          printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list
+          printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99archive
+          dpkg --add-architecture i386
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-multilib \
+            g++-multilib \
+            libc6-dev \
+            libc6-dev-i386 \
+            cmake \
+            git \
+            file \
+            ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/rehlds/engine_i486.so dist/
+          cp build/rehlds/dedicated/hlds_linux dist/
+          cp build/rehlds/HLTV/Console/hltv dist/ || true
+          cp build/rehlds/HLTV/Core/core.so dist/ || true
+          cp build/rehlds/HLTV/Proxy/proxy.so dist/ || true
+          cp build/rehlds/HLTV/DemoPlayer/demoplayer.so dist/ || true
+          cp build/rehlds/filesystem/FileSystem_Stdio/filesystem_stdio.so dist/ || true
+          file dist/engine_i486.so
+          file dist/hlds_linux
+
+      - name: Verify friend engine
+        run: |
+          echo "--- version ---"
+          strings dist/engine_i486.so | grep -m1 "ReHLDS version:"
+
+          echo "--- forced port ---"
+          strings dist/engine_i486.so | grep "server port forced" || true
+
+          echo "--- multithread guard (must print nothing) ---"
+          if strings dist/engine_i486.so | grep -E "sv_mt_pmove|sv_mt_mapload|SV_MT_PM|mt_mapload"; then
+            echo "ERROR: multithreaded engine symbols found"
+            exit 1
+          fi
+          echo "no multithread symbols - OK"
+
+          echo "--- PT_TLS (a stock engine should have none) ---"
+          if readelf -lW dist/engine_i486.so | grep -q "TLS"; then
+            echo "WARNING: unexpected PT_TLS segment"
+            readelf -lW dist/engine_i486.so | grep "TLS" || true
+          else
+            echo "no PT_TLS segment - OK"
+          fi
+
+          echo "--- newest required symbol versions ---"
+          objdump -T dist/engine_i486.so | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -1
+          objdump -T dist/engine_i486.so | grep -oE "GLIBCXX_[0-9.]+" | sort -Vu | tail -1 || true
+          objdump -T dist/engine_i486.so | grep -oE "CXXABI_[0-9.]+" | sort -Vu | tail -1 || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: friend-rehlds-linux32
+          path: dist/*
